@@ -136,6 +136,9 @@ class MainActivity : Activity() {
                 val raw = barcode.rawValue
                 if (raw.isNullOrBlank()) {
                     status.text = "QR-Code leer – bitte nochmal scannen."
+                } else if (Songs.findHitster(this, raw) != null) {
+                    val song = Songs.findHitster(this, raw)!!
+                    load(song, song.query)
                 } else if (isForeignLink(raw)) {
                     openLink(raw.trim())
                 } else {

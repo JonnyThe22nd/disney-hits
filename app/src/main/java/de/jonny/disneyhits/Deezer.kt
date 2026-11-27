@@ -21,20 +21,22 @@ object Deezer {
         val results = LinkedHashMap<String, Track>()
         search(query).forEach { results[it.preview] = it }
         if (song != null && results.size < 3) {
-            search(song.title + " Disney").forEach { results.putIfAbsent(it.preview, it) }
+            val fallback = if (song.isDisney) song.title + " Disney" else song.title
+            search(fallback).forEach { results.putIfAbsent(it.preview, it) }
         }
         val list = results.values.toList()
         if (song == null) return list
         val title = Songs.norm(song.title)
-        return list.sortedByDescending { score(it, title) }
+        return list.sortedByDescending { score(it, title, song) }
     }
 
-    private fun score(t: Track, wantedTitle: String): Int {
+    private fun score(t: Track, wantedTitle: String, song: Song): Int {
         var s = 0
         val name = Songs.norm(t.title)
         val album = Songs.norm(t.album)
         if (name == wantedTitle) s += 6 else if (name.startsWith(wantedTitle) || name.contains(wantedTitle)) s += 4
-        if (album.contains("deutsch")) s += 3
+        if (song.isDisney && album.contains("deutsch")) s += 3
+        if (!song.isDisney && Songs.norm(t.artist).contains(Songs.norm(song.film).substringBefore(" &").substringBefore(","))) s += 3
         if (name.contains("reprise") || name.contains("instrumental") || name.contains("karaoke")) s -= 4
         if (album.contains("karaoke") || album.contains("instrumental")) s -= 4
         return s
