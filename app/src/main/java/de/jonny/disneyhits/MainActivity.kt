@@ -1,7 +1,10 @@
 package de.jonny.disneyhits
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -133,6 +136,8 @@ class MainActivity : Activity() {
                 val raw = barcode.rawValue
                 if (raw.isNullOrBlank()) {
                     status.text = "QR-Code leer – bitte nochmal scannen."
+                } else if (isForeignLink(raw)) {
+                    openLink(raw.trim())
                 } else {
                     val query = Songs.queryFromQr(raw)
                     val song = Songs.find(songs, query)
@@ -141,6 +146,25 @@ class MainActivity : Activity() {
                 }
             }
             .addOnFailureListener { e -> status.text = "Scanner-Fehler: ${e.message}" }
+    }
+
+    /** Ein Link, der keine Disney-Hits-Karte ist (z. B. eine Original-Hitster-Karte). */
+    private fun isForeignLink(raw: String): Boolean {
+        val t = raw.trim().lowercase()
+        val isLink = t.startsWith("http://") || t.startsWith("https://") || t.startsWith("www.")
+        return isLink && !t.contains("open.spotify.com/search/")
+    }
+
+    private fun openLink(raw: String) {
+        val url = if (raw.lowercase().startsWith("www.")) "https://$raw" else raw
+        releasePlayer()
+        updatePlayButton()
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            status.text = "Keine Disney-Hits-Karte – Link geöffnet:\n$url"
+        } catch (e: ActivityNotFoundException) {
+            status.text = "Keine App zum Öffnen gefunden:\n$url"
+        }
     }
 
     private fun randomSong() {
