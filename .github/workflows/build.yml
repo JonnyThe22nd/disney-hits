@@ -1,0 +1,47 @@
+name: APK bauen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: APK bauen
+        run: gradle :app:assembleRelease --stacktrace
+
+      - name: APK umbenennen
+        run: cp app/build/outputs/apk/release/app-release.apk DisneyHits.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DisneyHits-apk
+          path: DisneyHits.apk
+
+      - name: Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Disney Hits – Build ${{ github.run_number }}
+          make_latest: true
+          files: DisneyHits.apk
+          body: |
+            APK zum Installieren: DisneyHits.apk unten herunterladen und auf dem Handy öffnen.
