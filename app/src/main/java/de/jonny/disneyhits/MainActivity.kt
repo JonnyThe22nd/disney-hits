@@ -1,28 +1,25 @@
 package de.jonny.disneyhits
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.Bundle
-import android.text.InputType
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.Toast
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
     private val io = Executors.newSingleThreadExecutor()
-    private lateinit var spotify: Spotify
+    private val ui = Handler(Looper.getMainLooper())
     private lateinit var songs: List<Song>
 
     private lateinit var card: View
@@ -38,24 +35,41 @@ class MainActivity : Activity() {
     private lateinit var btnReveal: Button
     private lateinit var btnOther: Button
     private lateinit var status: TextView
-    private lateinit var spotifyState: TextView
     private lateinit var history: TextView
+    private lateinit var progress: ProgressBar
     private lateinit var autoReveal: CheckBox
     private lateinit var autoPlay: CheckBox
 
     private var current: Song? = null
     private var currentQuery: String = ""
+    private var loadId = 0
     private var tracks: List<Track> = emptyList()
     private var trackIndex = 0
-    private var playing = false
     private var revealed = false
-    private var pendingPlay = false
+    private var cardBack: GradientDrawable? = null
     private val played = ArrayList<Song>()
+
+    private var player: MediaPlayer? = null
+    private var prepared = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val p = player
+            if (p != null && prepared) {
+                try {
+                    val d = p.duration
+                    if (d > 0) progress.progress = (p.currentPosition * 1000L / d).toInt()
+                } catch (e: IllegalStateException) {
+                    // Player wurde gerade freigegeben
+                }
+            }
+            ui.postDelayed(this, 200)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        spotify = Spotify(this)
         songs = Songs.load(this)
 
         card = findViewById(R.id.card)
@@ -71,8 +85,8 @@ class MainActivity : Activity() {
         btnReveal = findViewById(R.id.btnReveal)
         btnOther = findViewById(R.id.btnOther)
         status = findViewById(R.id.status)
-        spotifyState = findViewById(R.id.spotifyState)
         history = findViewById(R.id.history)
+        progress = findViewById(R.id.progress)
         autoReveal = findViewById(R.id.autoReveal)
         autoPlay = findViewById(R.id.autoPlay)
 
@@ -81,7 +95,7 @@ class MainActivity : Activity() {
         autoPlay.isChecked = prefs.getBoolean("autoPlay", true)
         autoReveal.setOnCheckedChangeListener { _, c ->
             prefs.edit().putBoolean("autoReveal", c).apply()
-            if (c && current != null && !revealed) flip(true)
+            if (c && currentQuery.isNotEmpty() && !revealed) flip(true)
         }
         autoPlay.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("autoPlay", c).apply() }
 
@@ -89,123 +103,26 @@ class MainActivity : Activity() {
 
         findViewById<Button>(R.id.btnScan).setOnClickListener { scan() }
         findViewById<Button>(R.id.btnRandom).setOnClickListener { randomSong() }
-        findViewById<Button>(R.id.btnSpotify).setOnClickListener { spotifyDialog() }
-        btnReveal.setOnClickListener { if (current != null) flip(!revealed) }
-        card.setOnClickListener { if (current != null) flip(!revealed) }
+        btnReveal.setOnClickListener { if (currentQuery.isNotEmpty()) flip(!revealed) }
+        card.setOnClickListener { if (currentQuery.isNotEmpty()) flip(!revealed) }
         btnPlay.setOnClickListener { togglePlay() }
         btnOther.setOnClickListener { nextMatch() }
 
-        updateSpotifyState()
-        handleIntent(intent)
+        ui.post(tick)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIntent(intent)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (pendingPlay) {
-            pendingPlay = false
-            status.text = "Versuche erneut abzuspielen …"
-            card.postDelayed({ playCurrent() }, 1200)
-        }
+    override fun onPause() {
+        super.onPause()
+        val p = player
+        if (p != null && prepared && p.isPlaying) p.pause()
+        updatePlayButton()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        ui.removeCallbacksAndMessages(null)
+        releasePlayer()
         io.shutdown()
-    }
-
-    // ---------- Spotify-Login ----------
-
-    private fun handleIntent(intent: Intent?) {
-        if (intent == null) return
-        val data = intent.data ?: return
-        if (data.scheme != "disneyhits") return
-        val err = data.getQueryParameter("error")
-        val code = data.getQueryParameter("code")
-        intent.data = null
-        if (err != null) {
-            status.text = "Spotify-Login abgebrochen: $err"
-            return
-        }
-        if (code == null) return
-        status.text = "Verbinde mit Spotify …"
-        io.execute {
-            try {
-                spotify.exchangeCode(code)
-                runOnUiThread {
-                    status.text = "Mit Spotify verbunden."
-                    updateSpotifyState()
-                }
-            } catch (e: Exception) {
-                runOnUiThread { status.text = e.message ?: "Login fehlgeschlagen." }
-            }
-        }
-    }
-
-    private fun updateSpotifyState() {
-        spotifyState.text = when {
-            spotify.clientId.isEmpty() -> "Spotify noch nicht eingerichtet – oben rechts auf „Spotify“ tippen."
-            !spotify.isLoggedIn -> "Spotify nicht verbunden – oben rechts auf „Spotify“ tippen."
-            else -> "Spotify verbunden ✓"
-        }
-    }
-
-    private fun spotifyDialog() {
-        val pad = (20 * resources.displayMetrics.density).toInt()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
-        }
-        val info = TextView(this).apply {
-            text = "1. Auf developer.spotify.com/dashboard eine App anlegen (Web API anhaken).\n" +
-                "2. Als Redirect URI eintragen:\n    ${Spotify.REDIRECT_URI}\n" +
-                "3. Client-ID hier einfügen und „Verbinden“ tippen.\n\n" +
-                "Zum Abspielen brauchst du Spotify Premium und die Spotify-App auf dem Handy."
-            textSize = 14f
-        }
-        val input = EditText(this).apply {
-            hint = "Client-ID"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setText(spotify.clientId)
-            setSingleLine()
-        }
-        box.addView(info)
-        box.addView(input)
-
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("Spotify verbinden")
-            .setView(box)
-            .setPositiveButton("Verbinden") { _, _ ->
-                val id = input.text.toString().trim()
-                if (id.isEmpty()) {
-                    Toast.makeText(this, "Bitte Client-ID eingeben.", Toast.LENGTH_SHORT).show()
-                } else {
-                    spotify.clientId = id
-                    updateSpotifyState()
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, spotify.buildAuthUrl()))
-                    } catch (e: Exception) {
-                        status.text = "Kein Browser gefunden."
-                    }
-                }
-            }
-            .setNeutralButton("Redirect URI kopieren") { _, _ ->
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Redirect URI", Spotify.REDIRECT_URI))
-                Toast.makeText(this, "Kopiert: ${Spotify.REDIRECT_URI}", Toast.LENGTH_SHORT).show()
-            }
-        if (spotify.isLoggedIn) {
-            dlg.setNegativeButton("Abmelden") { _, _ ->
-                spotify.logout()
-                updateSpotifyState()
-            }
-        }
-        dlg.show()
     }
 
     // ---------- Karten ----------
@@ -217,19 +134,13 @@ class MainActivity : Activity() {
                 if (raw.isNullOrBlank()) {
                     status.text = "QR-Code leer – bitte nochmal scannen."
                 } else {
-                    onScanned(raw)
+                    val query = Songs.queryFromQr(raw)
+                    val song = Songs.find(songs, query)
+                    load(song, query)
+                    if (song == null) status.text = "Karte nicht in der Liste – ich suche das Lied trotzdem."
                 }
             }
             .addOnFailureListener { e -> status.text = "Scanner-Fehler: ${e.message}" }
-    }
-
-    private fun onScanned(raw: String) {
-        val query = Songs.queryFromQr(raw)
-        val song = Songs.find(songs, query)
-        if (song == null) {
-            status.text = "Karte nicht in der Liste – spiele trotzdem die Suche ab."
-        }
-        load(song, query)
     }
 
     private fun randomSong() {
@@ -240,15 +151,22 @@ class MainActivity : Activity() {
     }
 
     private fun load(song: Song?, query: String) {
-        if (playing) io.execute { runCatching { spotify.pause() } }
-        playing = false
+        releasePlayer()
+        loadId++
         current = song
         currentQuery = query
         tracks = emptyList()
         trackIndex = 0
         revealed = false
-        showFace(false)
+        card.animate().cancel()
         card.rotationY = 0f
+
+        cardBack = GradientDrawable().apply {
+            cornerRadius = 22 * resources.displayMetrics.density
+            setColor(if (song != null) Songs.decadeColor(song.year) else 0xFFEEEEEE.toInt())
+        }
+        showFace(false)
+        btnReveal.text = "Auflösen"
 
         frontTitle.text = "Karte erkannt!"
         frontHint.text = "Hör gut zu und rate das Jahr."
@@ -256,31 +174,25 @@ class MainActivity : Activity() {
         bYear.text = song?.year?.toString() ?: "?"
         bFilm.text = song?.film ?: ""
         bTrack.text = ""
-        val bg = GradientDrawable().apply {
-            cornerRadius = 22 * resources.displayMetrics.density
-            setColor(if (song != null) Songs.decadeColor(song.year) else 0xFFEEEEEE.toInt())
-        }
-        cardBack = bg
+        status.text = ""
         btnReveal.isEnabled = true
         btnPlay.isEnabled = true
         btnOther.isEnabled = false
-        btnPlay.text = "▶  Abspielen"
+        updatePlayButton()
+
         if (song != null && song !in played) {
             played.add(0, song)
             renderHistory()
         }
         if (autoReveal.isChecked) flip(true)
-        if (song != null || status.text.isNullOrEmpty()) status.text = ""
-        if (autoPlay.isChecked) playCurrent()
+        if (autoPlay.isChecked) startCurrent()
     }
-
-    private var cardBack: GradientDrawable? = null
 
     private fun showFace(open: Boolean) {
         front.visibility = if (open) View.GONE else View.VISIBLE
         back.visibility = if (open) View.VISIBLE else View.GONE
-        if (open && cardBack != null) card.background = cardBack
-        else card.setBackgroundResource(R.drawable.card_bg)
+        val bg = cardBack
+        if (open && bg != null) card.background = bg else card.setBackgroundResource(R.drawable.card_bg)
     }
 
     private fun flip(open: Boolean) {
@@ -299,91 +211,124 @@ class MainActivity : Activity() {
             "Gespielt (${played.size}):\n" + played.joinToString("\n") { "• ${it.title} – ${it.film} (${it.year})" }
     }
 
-    // ---------- Wiedergabe ----------
+    // ---------- Wiedergabe in der App ----------
 
     private fun togglePlay() {
-        if (playing) {
-            playing = false
-            btnPlay.text = "▶  Abspielen"
-            io.execute {
-                try {
-                    spotify.pause()
-                } catch (e: Exception) {
-                    runOnUiThread { status.text = e.message }
-                }
-            }
-        } else {
-            playCurrent()
+        val p = player
+        if (p == null) {
+            startCurrent()
+        } else if (prepared) {
+            if (p.isPlaying) p.pause() else p.start()
         }
+        updatePlayButton()
     }
 
-    private fun playCurrent() {
-        if (current == null && currentQuery.isEmpty()) return
-        if (spotify.clientId.isEmpty() || !spotify.isLoggedIn) {
-            status.text = "Zum Abspielen erst mit Spotify verbinden (oben rechts)."
+    private fun updatePlayButton() {
+        val p = player
+        btnPlay.text = if (p != null && prepared && p.isPlaying) "❚❚  Pause" else "▶  Abspielen"
+    }
+
+    /** Sucht (falls nötig) die Hörprobe und spielt sie ab. */
+    private fun startCurrent() {
+        if (currentQuery.isEmpty()) return
+        if (tracks.isNotEmpty()) {
+            playTrack(tracks[trackIndex])
             return
         }
-        val query = currentQuery
+        val id = loadId
         val song = current
+        val query = currentQuery
         btnPlay.isEnabled = false
-        status.text = "Suche Song bei Spotify …"
+        status.text = "Lade Lied …"
         io.execute {
             try {
-                if (tracks.isEmpty()) {
-                    var found = spotify.search(query)
-                    if (found.isEmpty() && song != null) found = spotify.search(song.title)
-                    if (query != currentQuery) {
-                        runOnUiThread { btnPlay.isEnabled = true }
-                        return@execute
-                    }
-                    tracks = found
-                    trackIndex = 0
-                }
-                if (tracks.isEmpty()) {
-                    runOnUiThread {
-                        status.text = "Bei Spotify nichts gefunden."
-                        btnPlay.isEnabled = true
-                    }
-                    return@execute
-                }
-                val t = tracks[trackIndex]
-                val ok = spotify.play(t.uri)
+                val found = Deezer.find(song, query)
                 runOnUiThread {
-                    btnPlay.isEnabled = true
-                    if (!ok) {
-                        openSpotifyApp()
-                    } else {
-                        playing = true
-                        btnPlay.text = "❚❚  Pause"
-                        btnOther.isEnabled = tracks.size > 1
-                        bTrack.text = "Spotify: ${t.name} – ${t.artist}"
-                        status.text = if (tracks.size > 1) "Läuft. Falscher Song? Dann „Falscher Song?“ tippen." else "Läuft."
+                    if (id == loadId) {
+                        btnPlay.isEnabled = true
+                        tracks = found
+                        trackIndex = 0
+                        if (found.isEmpty()) {
+                            status.text = "Zu diesem Lied wurde leider keine Hörprobe gefunden."
+                        } else {
+                            playTrack(found[0])
+                        }
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    btnPlay.isEnabled = true
-                    status.text = e.message ?: "Fehler beim Abspielen."
+                    if (id == loadId) {
+                        btnPlay.isEnabled = true
+                        status.text = e.message ?: "Fehler beim Laden."
+                    }
                 }
             }
         }
+    }
+
+    private fun playTrack(t: Track) {
+        releasePlayer()
+        val id = loadId
+        status.text = "Lade Lied …"
+        bTrack.text = "Gespielt: ${t.title} – ${t.artist}"
+        btnOther.isEnabled = tracks.size > 1
+        val mp = MediaPlayer()
+        player = mp
+        prepared = false
+        mp.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+        )
+        mp.setOnPreparedListener { m ->
+            if (id == loadId && player === m) {
+                prepared = true
+                m.start()
+                status.text = if (tracks.size > 1) "Läuft. Klingt falsch? „Falscher Song?“ tippen." else "Läuft."
+                updatePlayButton()
+            }
+        }
+        mp.setOnCompletionListener {
+            progress.progress = 1000
+            status.text = "Vorbei – „Abspielen“ für nochmal."
+            updatePlayButton()
+        }
+        mp.setOnErrorListener { m, _, _ ->
+            if (player === m) {
+                releasePlayer()
+                status.text = "Hörprobe konnte nicht geladen werden. „Falscher Song?“ versucht eine andere."
+                updatePlayButton()
+            }
+            true
+        }
+        try {
+            mp.setDataSource(t.preview)
+            mp.prepareAsync()
+        } catch (e: Exception) {
+            releasePlayer()
+            status.text = "Hörprobe konnte nicht geladen werden."
+        }
+        updatePlayButton()
     }
 
     private fun nextMatch() {
         if (tracks.size < 2) return
         trackIndex = (trackIndex + 1) % tracks.size
-        status.text = "Spiele Treffer ${trackIndex + 1} von ${tracks.size} …"
-        playCurrent()
+        playTrack(tracks[trackIndex])
+        status.text = "Treffer ${trackIndex + 1} von ${tracks.size} …"
     }
 
-    private fun openSpotifyApp() {
-        val launch = packageManager.getLaunchIntentForPackage("com.spotify.music")
-        if (launch == null) {
-            status.text = "Spotify-App nicht gefunden. Bitte installieren und anmelden."
-            return
+    private fun releasePlayer() {
+        val p = player ?: return
+        player = null
+        prepared = false
+        try {
+            p.reset()
+            p.release()
+        } catch (e: Exception) {
+            // egal
         }
-        status.text = "Spotify wird kurz geöffnet. Danach zurück zu Disney Hits wechseln – das Lied startet dann."
-        pendingPlay = true
-        startActivity(launch)
+        progress.progress = 0
     }
 }

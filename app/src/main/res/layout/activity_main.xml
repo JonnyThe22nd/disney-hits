@@ -11,39 +11,21 @@
         android:orientation="vertical"
         android:padding="20dp">
 
-        <LinearLayout
+        <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Disney Hits"
-                android:textColor="#FFC94A"
-                android:textSize="32sp"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/btnSpotify"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:text="Spotify"
-                android:textAllCaps="false"
-                android:textColor="#1ED760"
-                android:textSize="16sp" />
-        </LinearLayout>
+            android:text="Disney Hits"
+            android:textColor="#FFC94A"
+            android:textSize="32sp"
+            android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/spotifyState"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="16dp"
+            android:text="Karte scannen, zuhören, Jahr raten."
             android:textColor="#C9D2F2"
-            android:textSize="14sp" />
+            android:textSize="15sp" />
 
         <FrameLayout
             android:id="@+id/card"
@@ -135,11 +117,22 @@
             </LinearLayout>
         </FrameLayout>
 
+        <ProgressBar
+            android:id="@+id/progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="8dp"
+            android:layout_marginTop="14dp"
+            android:max="1000"
+            android:progress="0"
+            android:progressTint="#1ED760"
+            android:progressBackgroundTint="#33FFFFFF" />
+
         <Button
             android:id="@+id/btnScan"
             android:layout_width="match_parent"
             android:layout_height="60dp"
-            android:layout_marginTop="22dp"
+            android:layout_marginTop="16dp"
             android:background="@drawable/btn_gold"
             android:text="Karte scannen"
             android:textAllCaps="false"
